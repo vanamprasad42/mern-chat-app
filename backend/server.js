@@ -24,7 +24,7 @@ const { getJwtSecret } = require("./config/env");
 const PORT = process.env.PORT || 5000;
 const envOrigins = (process.env.CLIENT_URL || "")
   .split(",")
-  .map((origin) => origin.trim())
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
 const allowedOrigins = [
@@ -47,6 +47,7 @@ const corsOrigin = (origin, callback) => {
 };
 
 const app = express();
+app.set("trust proxy", 1);
 app.use(cors({ origin: corsOrigin }));
 app.use(express.json());
 

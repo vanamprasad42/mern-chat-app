@@ -23,7 +23,17 @@ export default function Auth({ setAuthUser }) {
       localStorage.setItem("chat-user", JSON.stringify(data));
       setAuthUser(data);
     } catch (err) {
-      setError(err.response?.data?.error || "Authentication failed");
+      const missingVercelBackend =
+        err.response?.status === 404 &&
+        !API_URL &&
+        typeof window !== "undefined" &&
+        window.location.hostname.endsWith("vercel.app");
+
+      setError(
+        missingVercelBackend
+          ? "Backend URL is not configured. Set VITE_API_URL in Vercel Environment Variables."
+          : err.response?.data?.error || "Authentication failed"
+      );
     } finally {
       setLoading(false);
     }
