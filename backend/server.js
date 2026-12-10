@@ -32,6 +32,7 @@ const allowedOrigins = [
   "http://127.0.0.1:5173",
   `http://localhost:${PORT}`,
   `http://127.0.0.1:${PORT}`,
+  "https://mern-chat-app-75lo.vercel.app",
   ...envOrigins,
 ];
 
