@@ -36,6 +36,7 @@ jobs:
           node --check models/User.js
           node --check models/Message.js
           node --check models/Conversation.js
+          node --check models/CallSignal.js
 
   frontend-ci:
     name: Frontend CI

@@ -18,6 +18,7 @@ if (process.platform === "win32" && process.env.MONGO_URI?.startsWith("mongodb+s
 const User = require("./models/User");
 const Conversation = require("./models/Conversation");
 const Message = require("./models/Message");
+const CallSignal = require("./models/CallSignal");
 const protectRoute = require("./middleware/protectRoute");
 const { getJwtSecret } = require("./config/env");
 
@@ -95,6 +96,33 @@ io.on("connection", (socket) => {
   }
 
   io.emit("getOnlineUsers", Array.from(userSocketsMap.keys()));
+
+  socket.on("call:signal", async ({ to, callId, type, payload }) => {
+    if (!userId || userId === "undefined" || !to || !callId || !type) return;
+    try {
+      const fromUser = await User.findById(userId).select("username profilePic").lean();
+      const signalPayload = {
+        from: userId,
+        fromUser: fromUser || { _id: userId, username: "User", profilePic: "" },
+        callId,
+        type,
+        payload,
+      };
+      if (userSocketsMap.has(String(to))) {
+        emitToUser(to, "call:signal", signalPayload);
+      } else if (mongoose.Types.ObjectId.isValid(to)) {
+        await CallSignal.create({
+          senderId: userId,
+          receiverId: to,
+          callId,
+          type,
+          payload,
+        });
+      }
+    } catch {
+      // Ignore transient signaling errors
+    }
+  });
 
   socket.on("disconnect", () => {
     if (userId && userId !== "undefined" && userSocketsMap.has(userId)) {
@@ -201,6 +229,70 @@ app.post("/api/users/heartbeat", protectRoute, async (req, res) => {
   try {
     await User.updateOne({ _id: req.user._id }, { $set: { lastSeen: new Date() } });
     res.status(200).json({ status: "ok" });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// --- CALL SIGNALING ROUTES (serverless fallback & hybrid delivery) ---
+app.post("/api/calls/signal", protectRoute, async (req, res) => {
+  try {
+    const { to, callId, type, payload = null } = req.body;
+    if (!to || !mongoose.Types.ObjectId.isValid(to) || !callId || !type) {
+      return res.status(400).json({ error: "Invalid call signal payload" });
+    }
+
+    const fromId = String(req.user._id);
+    if (userSocketsMap.has(String(to))) {
+      emitToUser(to, "call:signal", {
+        from: fromId,
+        fromUser: {
+          _id: req.user._id,
+          username: req.user.username,
+          profilePic: req.user.profilePic || "",
+        },
+        callId,
+        type,
+        payload,
+      });
+    } else {
+      await CallSignal.create({
+        senderId: req.user._id,
+        receiverId: to,
+        callId,
+        type,
+        payload,
+      });
+    }
+
+    res.status(200).json({ status: "sent" });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get("/api/calls/poll", protectRoute, async (req, res) => {
+  try {
+    const signals = await CallSignal.find({ receiverId: req.user._id })
+      .sort({ createdAt: 1 })
+      .populate("senderId", "username profilePic")
+      .lean();
+
+    if (signals.length > 0) {
+      await CallSignal.deleteMany({ _id: { $in: signals.map((s) => s._id) } });
+    }
+
+    const formatted = signals.map((s) => ({
+      from: String(s.senderId?._id || s.senderId),
+      fromUser: s.senderId?.username
+        ? s.senderId
+        : { _id: s.senderId, username: "User", profilePic: "" },
+      callId: s.callId,
+      type: s.type,
+      payload: s.payload,
+    }));
+
+    res.status(200).json(formatted);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

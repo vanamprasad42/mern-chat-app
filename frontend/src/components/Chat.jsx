@@ -3,6 +3,8 @@ import axios from "axios";
 import { useSocket } from "../context/SocketContext";
 import { API_URL } from "../config";
 import { blobToDataUrl, compressImageToDataUrl, formatDuration } from "../utils/media";
+import { useVoiceCall } from "../hooks/useVoiceCall";
+import CallModal from "./CallModal";
 
 const AVATAR_GRADIENTS = [
   "from-indigo-500 to-purple-600",
@@ -136,6 +138,21 @@ export default function Chat({ authUser, setAuthUser }) {
     localStorage.removeItem("chat-user");
     setAuthUser(null);
   }, [setAuthUser]);
+
+  const {
+    callState,
+    peerUser,
+    isMuted,
+    callSeconds,
+    callError,
+    clearCallError,
+    remoteAudioRef,
+    startCall,
+    acceptCall,
+    declineCall,
+    endCall,
+    toggleMute,
+  } = useVoiceCall({ authUser, authHeader, socket, isConnected });
 
   const logout = useCallback(() => {
     axios.post(`${API_URL}/api/auth/logout`, {}, authHeader).catch(() => {});
@@ -508,6 +525,19 @@ export default function Chat({ authUser, setAuthUser }) {
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-slate-950 text-slate-100">
+      <CallModal
+        callState={callState}
+        peerUser={peerUser}
+        isMuted={isMuted}
+        callSeconds={callSeconds}
+        callError={callError}
+        clearCallError={clearCallError}
+        remoteAudioRef={remoteAudioRef}
+        onAccept={acceptCall}
+        onDecline={declineCall}
+        onEnd={endCall}
+        onToggleMute={toggleMute}
+      />
       {/* Sidebar */}
       <aside
         className={`${
@@ -716,6 +746,18 @@ export default function Chat({ authUser, setAuthUser }) {
                   </p>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => startCall(selectedUser)}
+                disabled={callState !== "idle"}
+                title="Voice call"
+                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-800/80 px-3 py-2 text-xs font-medium text-emerald-400 transition hover:border-emerald-500/50 hover:bg-emerald-500/15 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                </svg>
+                <span className="hidden sm:inline">Call</span>
+              </button>
             </header>
 
             {error && (
