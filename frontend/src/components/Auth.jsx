@@ -58,12 +58,12 @@ export default function Auth({ setAuthUser }) {
   };
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-slate-950 px-4 text-slate-100">
+    <div className="relative flex min-h-dvh items-center justify-center overflow-x-hidden bg-slate-950 px-4 py-6 text-slate-100">
       {/* Ambient background glow */}
       <div className="pointer-events-none absolute -top-32 -left-32 h-96 w-96 rounded-full bg-indigo-600/20 blur-3xl" />
       <div className="pointer-events-none absolute -right-32 -bottom-32 h-96 w-96 rounded-full bg-cyan-500/15 blur-3xl" />
 
-      <div className="relative w-full max-w-md rounded-2xl border border-slate-800/80 bg-slate-900/80 p-8 shadow-2xl shadow-black/60 backdrop-blur-xl">
+      <div className="relative w-full max-w-md rounded-2xl border border-slate-800/80 bg-slate-900/80 p-6 shadow-2xl shadow-black/60 backdrop-blur-xl sm:p-8">
         {/* Brand Header */}
         <div className="mb-7 flex flex-col items-center text-center">
           <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-cyan-500 shadow-lg shadow-indigo-500/30">

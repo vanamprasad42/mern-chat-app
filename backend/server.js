@@ -91,6 +91,7 @@ io.on("connection", (socket) => {
       userSocketsMap.set(userId, new Set());
     }
     userSocketsMap.get(userId).add(socket.id);
+    User.updateOne({ _id: userId }, { $set: { lastSeen: new Date() } }).catch(() => {});
   }
 
   io.emit("getOnlineUsers", Array.from(userSocketsMap.keys()));
@@ -101,6 +102,7 @@ io.on("connection", (socket) => {
       sockets.delete(socket.id);
       if (sockets.size === 0) {
         userSocketsMap.delete(userId);
+        User.updateOne({ _id: userId }, { $set: { lastSeen: new Date(0) } }).catch(() => {});
       }
     }
     io.emit("getOnlineUsers", Array.from(userSocketsMap.keys()));
@@ -142,6 +144,7 @@ app.post("/api/auth/signup", async (req, res) => {
       username: cleanUsername,
       password: hashedPassword,
       profilePic,
+      lastSeen: new Date(),
     });
     const token = jwt.sign({ userId: newUser._id }, getJwtSecret(), { expiresIn: "7d" });
 
@@ -170,6 +173,8 @@ app.post("/api/auth/login", async (req, res) => {
 
     if (!isMatch) return res.status(400).json({ error: "Invalid username or password" });
 
+    await User.updateOne({ _id: user._id }, { $set: { lastSeen: new Date() } });
+
     const token = jwt.sign({ userId: user._id }, getJwtSecret(), { expiresIn: "7d" });
     res.status(200).json({
       _id: user._id,
@@ -183,6 +188,24 @@ app.post("/api/auth/login", async (req, res) => {
 });
 
 // --- USER & MESSAGE ROUTES ---
+app.post("/api/auth/logout", protectRoute, async (req, res) => {
+  try {
+    await User.updateOne({ _id: req.user._id }, { $set: { lastSeen: new Date(0) } });
+    res.status(200).json({ status: "logged_out" });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post("/api/users/heartbeat", protectRoute, async (req, res) => {
+  try {
+    await User.updateOne({ _id: req.user._id }, { $set: { lastSeen: new Date() } });
+    res.status(200).json({ status: "ok" });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 app.get("/api/users", protectRoute, async (req, res) => {
   try {
     const users = await User.find({ _id: { $ne: req.user._id } }).select("-password");

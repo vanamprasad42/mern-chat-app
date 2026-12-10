@@ -29,6 +29,7 @@ const EMOJI_GROUPS = [
 ];
 
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+const ONLINE_WINDOW_MS = 45_000;
 
 function getAvatarGradient(name = "") {
   let hash = 0;
@@ -100,6 +101,8 @@ export default function Chat({ authUser, setAuthUser }) {
   const [sending, setSending] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [error, setError] = useState("");
+  const [nowTs, setNowTs] = useState(() => Date.now());
+  const [activeReactionMsgId, setActiveReactionMsgId] = useState(null);
 
   // Profile picture upload state
   const [showProfileMenu, setShowProfileMenu] = useState(false);
@@ -129,31 +132,58 @@ export default function Chat({ authUser, setAuthUser }) {
     [authUser.token]
   );
 
-  const logout = useCallback(() => {
+  const clearAuth = useCallback(() => {
     localStorage.removeItem("chat-user");
     setAuthUser(null);
   }, [setAuthUser]);
 
+  const logout = useCallback(() => {
+    axios.post(`${API_URL}/api/auth/logout`, {}, authHeader).catch(() => {});
+    clearAuth();
+  }, [authHeader, clearAuth]);
+
   const fetchUsers = useCallback(() => {
     axios
       .get(`${API_URL}/api/users`, authHeader)
-      .then((res) => setUsers(res.data))
+      .then((res) => {
+        setUsers(res.data);
+        setNowTs(Date.now());
+      })
       .catch((err) => {
         if (err.response?.status === 401) {
-          logout();
+          clearAuth();
         } else if (!err.response) {
           setError(`Cannot reach backend server (${API_URL || window.location.origin}).`);
         } else {
           setError(err.response?.data?.error || `Failed to load users (HTTP ${err.response.status})`);
         }
       });
-  }, [authHeader, logout]);
+  }, [authHeader, clearAuth]);
 
   useEffect(() => {
     fetchUsers();
   }, [fetchUsers]);
 
-  // Close emoji picker on outside click
+  // Keep online/offline presence accurate across Socket.IO and serverless deployments
+  useEffect(() => {
+    const sendHeartbeatAndRefresh = () => {
+      if (document.visibilityState === "hidden") return;
+      axios.post(`${API_URL}/api/users/heartbeat`, {}, authHeader).catch(() => {});
+      fetchUsers();
+    };
+
+    const interval = setInterval(sendHeartbeatAndRefresh, 15_000);
+    const tickInterval = setInterval(() => setNowTs(Date.now()), 15_000);
+    document.addEventListener("visibilitychange", sendHeartbeatAndRefresh);
+
+    return () => {
+      clearInterval(interval);
+      clearInterval(tickInterval);
+      document.removeEventListener("visibilitychange", sendHeartbeatAndRefresh);
+    };
+  }, [authHeader, fetchUsers]);
+
+  // Close emoji picker and reaction bar on outside click
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (emojiContainerRef.current && !emojiContainerRef.current.contains(e.target)) {
@@ -179,18 +209,19 @@ export default function Chat({ authUser, setAuthUser }) {
     if (!selectedUser) return;
     setError("");
     setLoadingMessages(true);
+    setActiveReactionMsgId(null);
     axios
       .get(`${API_URL}/api/messages/${selectedUser._id}`, authHeader)
       .then((res) => setMessages(res.data))
       .catch((err) => {
         if (err.response?.status === 401) {
-          logout();
+          clearAuth();
         } else {
           setError(err.response?.data?.error || "Failed to load messages");
         }
       })
       .finally(() => setLoadingMessages(false));
-  }, [selectedUser, authHeader, logout]);
+  }, [selectedUser, authHeader, clearAuth]);
 
   // Socket.IO listeners
   useEffect(() => {
@@ -264,6 +295,16 @@ export default function Chat({ authUser, setAuthUser }) {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
+  const isUserOnline = useCallback(
+    (user) => {
+      if (!user) return false;
+      if (onlineUsers.includes(user._id)) return true;
+      if (!user.lastSeen) return false;
+      return nowTs - new Date(user.lastSeen).getTime() < ONLINE_WINDOW_MS;
+    },
+    [onlineUsers, nowTs]
+  );
+
   const updateProfilePic = async (newPicDataUrl) => {
     setUploadingAvatar(true);
     setError("");
@@ -279,7 +320,7 @@ export default function Chat({ authUser, setAuthUser }) {
       setShowProfileMenu(false);
     } catch (err) {
       if (err.response?.status === 401) {
-        logout();
+        clearAuth();
       } else {
         setError(err.response?.data?.error || "Failed to update profile picture");
       }
@@ -318,7 +359,7 @@ export default function Chat({ authUser, setAuthUser }) {
       setText("");
     } catch (err) {
       if (err.response?.status === 401) {
-        logout();
+        clearAuth();
       } else {
         setError(err.response?.data?.error || "Failed to send message");
       }
@@ -340,7 +381,7 @@ export default function Chat({ authUser, setAuthUser }) {
       setMessages((prev) => (prev.some((m) => m._id === data._id) ? prev : [...prev, data]));
     } catch (err) {
       if (err.response?.status === 401) {
-        logout();
+        clearAuth();
       } else {
         setError(err.response?.data?.error || "Failed to send voice message");
       }
@@ -419,7 +460,7 @@ export default function Chat({ authUser, setAuthUser }) {
           mediaRecorderRef.current.stop();
         }
       }, 1000);
-    } catch (err) {
+    } catch {
       setError("Microphone access denied or unavailable.");
     }
   };
@@ -432,6 +473,7 @@ export default function Chat({ authUser, setAuthUser }) {
   };
 
   const toggleReaction = async (messageId, emoji) => {
+    setActiveReactionMsgId(null);
     try {
       const { data } = await axios.post(
         `${API_URL}/api/messages/${messageId}/react`,
@@ -456,26 +498,28 @@ export default function Chat({ authUser, setAuthUser }) {
   }, [users, searchQuery]);
 
   const onlineCount = useMemo(
-    () => users.filter((u) => onlineUsers.includes(u._id)).length,
-    [users, onlineUsers]
+    () => users.filter((u) => isUserOnline(u)).length,
+    [users, isUserOnline]
   );
 
-  const selectedOnline = selectedUser ? onlineUsers.includes(selectedUser._id) : false;
+  const selectedOnline = selectedUser
+    ? isUserOnline(users.find((u) => u._id === selectedUser._id) || selectedUser)
+    : false;
 
   return (
-    <div className="flex h-screen overflow-hidden bg-slate-950 text-slate-100">
+    <div className="flex h-dvh w-full overflow-hidden bg-slate-950 text-slate-100">
       {/* Sidebar */}
       <aside
         className={`${
           selectedUser ? "hidden md:flex" : "flex"
-        } w-full flex-col border-r border-slate-800/80 bg-slate-900/90 md:w-80`}
+        } h-full min-h-0 w-full flex-col overflow-hidden border-r border-slate-800/80 bg-slate-900/95 md:w-80`}
       >
-        {/* Current User Profile Bar */}
-        <div className="relative flex items-center justify-between border-b border-slate-800/80 px-4 py-3.5">
+        {/* Fixed Current User Profile Bar */}
+        <div className="relative flex shrink-0 items-center justify-between border-b border-slate-800/80 px-4 py-3.5">
           <button
             type="button"
             onClick={() => setShowProfileMenu((prev) => !prev)}
-            className="group flex cursor-pointer items-center gap-3 rounded-xl pr-2 text-left transition hover:bg-slate-800/60"
+            className="group flex min-w-0 cursor-pointer items-center gap-3 rounded-xl pr-2 text-left transition hover:bg-slate-800/60"
             title="Update profile picture"
           >
             <div className="relative">
@@ -485,19 +529,19 @@ export default function Chat({ authUser, setAuthUser }) {
                 isOnline={true}
                 size="sm"
               />
-              <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[9px] text-white opacity-0 shadow transition group-hover:opacity-100">
+              <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[9px] text-white opacity-90 shadow md:opacity-0 md:transition md:group-hover:opacity-100">
                 ✎
               </span>
             </div>
-            <div>
-              <p className="text-sm font-semibold text-white">@{authUser.username}</p>
-              <p className="text-xs text-emerald-400">Active · Edit photo</p>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-white">@{authUser.username}</p>
+              <p className="text-xs text-emerald-400">Online · Edit photo</p>
             </div>
           </button>
 
           {/* Profile Pic Popover */}
           {showProfileMenu && (
-            <div className="absolute top-16 left-4 z-30 w-60 rounded-2xl border border-slate-700/80 bg-slate-900 p-3 shadow-2xl">
+            <div className="absolute top-16 left-4 z-30 w-60 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-700/80 bg-slate-900 p-3 shadow-2xl">
               <p className="mb-2 text-xs font-semibold text-slate-300">Profile Picture</p>
               <input
                 ref={avatarInputRef}
@@ -532,7 +576,7 @@ export default function Chat({ authUser, setAuthUser }) {
             </div>
           )}
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               onClick={fetchUsers}
@@ -556,8 +600,8 @@ export default function Chat({ authUser, setAuthUser }) {
           </div>
         </div>
 
-        {/* Search & Online Count */}
-        <div className="border-b border-slate-800/60 p-3">
+        {/* Fixed Search & Online Count */}
+        <div className="shrink-0 border-b border-slate-800/60 p-3">
           <div className="relative">
             <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-slate-500">
               <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -589,15 +633,15 @@ export default function Chat({ authUser, setAuthUser }) {
           </div>
         </div>
 
-        {/* Users List */}
-        <div className="flex-1 space-y-1 overflow-y-auto p-2">
+        {/* Scrollable Users List */}
+        <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
           {filteredUsers.length === 0 ? (
             <div className="px-4 py-8 text-center text-sm text-slate-500">
               {users.length === 0 ? "No other users signed up yet" : "No matching users"}
             </div>
           ) : (
             filteredUsers.map((u) => {
-              const isOnline = onlineUsers.includes(u._id);
+              const isOnline = isUserOnline(u);
               const isSelected = selectedUser?._id === u._id;
               const unread = unreadCounts[u._id] || 0;
               return (
@@ -606,6 +650,7 @@ export default function Chat({ authUser, setAuthUser }) {
                   key={u._id}
                   onClick={() => {
                     setSelectedUser(u);
+                    setShowProfileMenu(false);
                     setUnreadCounts((prev) => {
                       if (!prev[u._id]) return prev;
                       const next = { ...prev };
@@ -639,16 +684,20 @@ export default function Chat({ authUser, setAuthUser }) {
       </aside>
 
       {/* Main Chat Area */}
-      <main className={`${selectedUser ? "flex" : "hidden md:flex"} flex-1 flex-col bg-slate-950`}>
+      <main
+        className={`${
+          selectedUser ? "flex" : "hidden md:flex"
+        } h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-slate-950`}
+      >
         {selectedUser ? (
           <>
-            {/* Chat Header */}
-            <header className="flex items-center justify-between border-b border-slate-800/80 bg-slate-900/70 px-4 py-3 backdrop-blur-md">
-              <div className="flex items-center gap-3">
+            {/* Fixed Chat Header */}
+            <header className="sticky top-0 z-20 flex shrink-0 items-center justify-between border-b border-slate-800/80 bg-slate-900/90 px-3 py-3 backdrop-blur-md sm:px-4">
+              <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
                 <button
                   type="button"
                   onClick={() => setSelectedUser(null)}
-                  className="cursor-pointer rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white md:hidden"
+                  className="cursor-pointer rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white md:hidden"
                   aria-label="Back to contacts"
                 >
                   <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -660,29 +709,29 @@ export default function Chat({ authUser, setAuthUser }) {
                   profilePic={selectedUser.profilePic}
                   isOnline={selectedOnline}
                 />
-                <div>
-                  <h2 className="text-sm font-semibold text-white">{selectedUser.username}</h2>
+                <div className="min-w-0">
+                  <h2 className="truncate text-sm font-semibold text-white">{selectedUser.username}</h2>
                   <p className={`text-xs ${selectedOnline ? "text-emerald-400" : "text-slate-400"}`}>
-                    {selectedOnline ? "Active now" : "Offline"}
+                    {selectedOnline ? "Online" : "Offline"}
                   </p>
                 </div>
               </div>
             </header>
 
             {error && (
-              <div className="border-b border-red-500/20 bg-red-500/10 px-4 py-2 text-sm text-red-300">
+              <div className="shrink-0 border-b border-red-500/20 bg-red-500/10 px-4 py-2 text-xs text-red-300 sm:text-sm">
                 {error}
               </div>
             )}
 
-            {/* Messages Feed */}
-            <div className="flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6">
+            {/* Scrollable Messages Feed */}
+            <div className="min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-3 py-4 sm:px-6 sm:py-5">
               {loadingMessages ? (
                 <div className="flex h-full items-center justify-center text-sm text-slate-500">
                   Loading conversation...
                 </div>
               ) : messages.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center text-center">
+                <div className="flex h-full flex-col items-center justify-center px-4 text-center">
                   <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-800/80 text-indigo-400">
                     <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z" />
@@ -700,15 +749,20 @@ export default function Chat({ authUser, setAuthUser }) {
                   const isMine = m.senderId === authUser._id;
                   const grouped = groupReactions(m.reactions);
                   const isAudio = m.messageType === "audio" || Boolean(m.audio);
+                  const showReactPicker = activeReactionMsgId === m._id;
 
                   return (
                     <div
                       key={m._id}
                       className={`group flex flex-col ${isMine ? "items-end" : "items-start"}`}
                     >
-                      <div className={`flex max-w-[85%] items-center gap-2 sm:max-w-md ${isMine ? "flex-row-reverse" : "flex-row"}`}>
+                      <div
+                        className={`flex max-w-[88%] items-end gap-1.5 sm:max-w-md ${
+                          isMine ? "flex-row-reverse" : "flex-row"
+                        }`}
+                      >
                         <div
-                          className={`rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words ${
+                          className={`min-w-0 rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed break-words sm:px-4 ${
                             isMine
                               ? "rounded-br-sm bg-gradient-to-br from-indigo-600 to-blue-600 text-white shadow-md shadow-indigo-950/50"
                               : "rounded-bl-sm border border-slate-800 bg-slate-900 text-slate-100"
@@ -717,36 +771,54 @@ export default function Chat({ authUser, setAuthUser }) {
                           {isAudio ? (
                             <div className="flex flex-col gap-1.5">
                               <div className="flex items-center gap-2 text-xs opacity-90">
-                                <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                <svg className="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                                   <path strokeLinecap="round" strokeLinejoin="round" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
                                 </svg>
-                                <span>Voice message · {formatDuration(m.audioDuration)}</span>
+                                <span>Voice · {formatDuration(m.audioDuration)}</span>
                               </div>
-                              <audio controls src={m.audio} className="h-9 w-56 max-w-full sm:w-64" />
+                              <audio
+                                controls
+                                src={m.audio}
+                                className="h-9 w-full min-w-[190px] max-w-[230px] sm:w-64"
+                              />
                             </div>
                           ) : (
                             m.message
                           )}
                         </div>
 
-                        {/* Quick Emoji Reaction Bar on Hover */}
-                        <div className="hidden items-center gap-0.5 rounded-full border border-slate-800 bg-slate-900/95 px-1.5 py-1 shadow-lg group-hover:flex">
+                        {/* Mobile & Desktop Reaction Trigger */}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setActiveReactionMsgId((prev) => (prev === m._id ? null : m._id))
+                          }
+                          title="React"
+                          className="shrink-0 cursor-pointer rounded-full p-1 text-slate-500 opacity-70 transition hover:bg-slate-800 hover:text-slate-200 md:opacity-0 md:group-hover:opacity-100"
+                        >
+                          <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                          </svg>
+                        </button>
+                      </div>
+
+                      {showReactPicker && (
+                        <div className="mt-1.5 flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-2 py-1 shadow-xl">
                           {QUICK_REACTIONS.map((emoji) => (
                             <button
                               key={emoji}
                               type="button"
                               onClick={() => toggleReaction(m._id, emoji)}
-                              className="cursor-pointer rounded-full px-1 text-sm transition hover:scale-125"
-                              title={`React with ${emoji}`}
+                              className="cursor-pointer rounded-full px-1 text-base transition hover:scale-125"
                             >
                               {emoji}
                             </button>
                           ))}
                         </div>
-                      </div>
+                      )}
 
                       {/* Reaction Pills + Timestamp */}
-                      <div className={`mt-1 flex items-center gap-2 px-1 ${isMine ? "flex-row-reverse" : "flex-row"}`}>
+                      <div className={`mt-1 flex flex-wrap items-center gap-2 px-1 ${isMine ? "flex-row-reverse" : "flex-row"}`}>
                         {m.createdAt && (
                           <span className="text-[11px] text-slate-500">{formatTime(m.createdAt)}</span>
                         )}
@@ -773,12 +845,15 @@ export default function Chat({ authUser, setAuthUser }) {
               <div ref={bottomRef} />
             </div>
 
-            {/* Composer */}
-            <div ref={emojiContainerRef} className="relative border-t border-slate-800/80 bg-slate-900/60 p-3 sm:p-4">
+            {/* Fixed Bottom Composer */}
+            <div
+              ref={emojiContainerRef}
+              className="relative shrink-0 border-t border-slate-800/80 bg-slate-900/80 p-2.5 sm:p-4"
+            >
               {/* Emoji Picker Popover */}
               {showEmojiPicker && (
-                <div className="absolute bottom-20 left-4 z-30 w-72 rounded-2xl border border-slate-700/80 bg-slate-900 p-3 shadow-2xl">
-                  <div className="max-h-60 space-y-3 overflow-y-auto pr-1">
+                <div className="absolute bottom-18 left-2.5 z-30 w-[calc(100vw-1.25rem)] max-w-72 rounded-2xl border border-slate-700/80 bg-slate-900 p-3 shadow-2xl sm:bottom-20 sm:left-4">
+                  <div className="max-h-56 space-y-3 overflow-y-auto pr-1">
                     {EMOJI_GROUPS.map((group) => (
                       <div key={group.label}>
                         <p className="mb-1.5 text-[11px] font-semibold tracking-wide text-slate-400 uppercase">
@@ -803,10 +878,10 @@ export default function Chat({ authUser, setAuthUser }) {
               )}
 
               {isRecording ? (
-                <div className="flex items-center justify-between gap-3 rounded-2xl border border-red-500/40 bg-red-500/10 px-4 py-2.5">
-                  <div className="flex items-center gap-2.5 text-sm font-medium text-red-300">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-500/40 bg-red-500/10 px-3 py-2 sm:px-4 sm:py-2.5">
+                  <div className="flex items-center gap-2 text-xs font-medium text-red-300 sm:text-sm">
                     <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" />
-                    <span>Recording voice... {formatDuration(recordingSeconds)}</span>
+                    <span>Recording {formatDuration(recordingSeconds)}</span>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -819,7 +894,7 @@ export default function Chat({ authUser, setAuthUser }) {
                     <button
                       type="button"
                       onClick={() => stopRecording(false)}
-                      className="cursor-pointer rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-4 py-1.5 text-xs font-semibold text-white hover:from-indigo-500 hover:to-blue-500"
+                      className="cursor-pointer rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:from-indigo-500 hover:to-blue-500"
                     >
                       Send Voice
                     </button>
@@ -828,13 +903,13 @@ export default function Chat({ authUser, setAuthUser }) {
               ) : (
                 <form
                   onSubmit={sendMessage}
-                  className="flex items-center gap-1.5 rounded-2xl border border-slate-800 bg-slate-900 px-2.5 py-1.5 focus-within:border-indigo-500/60 focus-within:ring-2 focus-within:ring-indigo-500/15"
+                  className="flex items-center gap-1 rounded-2xl border border-slate-800 bg-slate-900 px-2 py-1 focus-within:border-indigo-500/60 focus-within:ring-2 focus-within:ring-indigo-500/15 sm:gap-1.5 sm:px-2.5 sm:py-1.5"
                 >
                   <button
                     type="button"
                     onClick={() => setShowEmojiPicker((prev) => !prev)}
                     title="Insert emoji"
-                    className={`cursor-pointer rounded-xl p-2 transition ${
+                    className={`shrink-0 cursor-pointer rounded-xl p-2 transition ${
                       showEmojiPicker
                         ? "bg-indigo-500/20 text-indigo-400"
                         : "text-slate-400 hover:bg-slate-800 hover:text-white"
@@ -849,7 +924,7 @@ export default function Chat({ authUser, setAuthUser }) {
                     ref={inputRef}
                     type="text"
                     placeholder={`Message ${selectedUser.username}...`}
-                    className="flex-1 bg-transparent px-2 py-2 text-sm text-white placeholder-slate-500 outline-none"
+                    className="min-w-0 flex-1 bg-transparent px-1.5 py-2 text-sm text-white placeholder-slate-500 outline-none sm:px-2"
                     value={text}
                     onChange={(e) => setText(e.target.value)}
                   />
@@ -859,7 +934,7 @@ export default function Chat({ authUser, setAuthUser }) {
                     onClick={startRecording}
                     disabled={sending}
                     title="Record voice message"
-                    className="cursor-pointer rounded-xl p-2 text-slate-400 transition hover:bg-slate-800 hover:text-indigo-400 disabled:opacity-40"
+                    className="shrink-0 cursor-pointer rounded-xl p-2 text-slate-400 transition hover:bg-slate-800 hover:text-indigo-400 disabled:opacity-40"
                   >
                     <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
@@ -869,9 +944,9 @@ export default function Chat({ authUser, setAuthUser }) {
                   <button
                     type="submit"
                     disabled={!text.trim() || sending}
-                    className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:from-indigo-500 hover:to-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:from-indigo-500 hover:to-blue-500 disabled:cursor-not-allowed disabled:opacity-40 sm:px-4"
                   >
-                    <span>Send</span>
+                    <span className="hidden sm:inline">Send</span>
                     <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M12 5l7 7-7 7" />
                     </svg>

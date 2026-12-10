@@ -15,6 +15,15 @@ const protectRoute = async (req, res, next) => {
 
     if (!user) return res.status(404).json({ error: "User not found" });
 
+    // Update lastSeen (at most once every 15s) for reliable online presence even in serverless mode
+    if (!req.originalUrl.endsWith("/logout")) {
+      const now = new Date();
+      if (!user.lastSeen || now.getTime() - new Date(user.lastSeen).getTime() > 15_000) {
+        user.lastSeen = now;
+        User.updateOne({ _id: user._id }, { $set: { lastSeen: now } }).catch(() => {});
+      }
+    }
+
     req.user = user;
     next();
   } catch (error) {
