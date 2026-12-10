@@ -31,6 +31,7 @@ jobs:
       - name: Syntax check backend source
         run: |
           node --check server.js
+          node --check config/env.js
           node --check middleware/protectRoute.js
           node --check models/User.js
           node --check models/Message.js

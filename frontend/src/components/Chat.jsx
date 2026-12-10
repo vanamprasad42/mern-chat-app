@@ -61,6 +61,7 @@ export default function Chat({ authUser, setAuthUser }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedUser, setSelectedUser] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [unreadCounts, setUnreadCounts] = useState({});
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -114,17 +115,40 @@ export default function Chat({ authUser, setAuthUser }) {
       .finally(() => setLoadingMessages(false));
   }, [selectedUser, authHeader, logout]);
 
-  // Listen for incoming real-time messages
+  // Listen for incoming real-time messages and new user registrations
   useEffect(() => {
     if (!socket) return;
+
     const handleNewMessage = (newMessage) => {
-      if (selectedUser && newMessage.senderId === selectedUser._id) {
-        setMessages((prev) => [...prev, newMessage]);
+      const isActiveConversation =
+        selectedUser &&
+        (newMessage.senderId === selectedUser._id ||
+          (newMessage.senderId === authUser._id && newMessage.receiverId === selectedUser._id));
+
+      if (isActiveConversation) {
+        setMessages((prev) =>
+          prev.some((m) => m._id === newMessage._id) ? prev : [...prev, newMessage]
+        );
+      } else if (newMessage.senderId !== authUser._id) {
+        setUnreadCounts((prev) => ({
+          ...prev,
+          [newMessage.senderId]: (prev[newMessage.senderId] || 0) + 1,
+        }));
       }
     };
+
+    const handleNewUser = (newUser) => {
+      if (!newUser || newUser._id === authUser._id) return;
+      setUsers((prev) => (prev.some((u) => u._id === newUser._id) ? prev : [...prev, newUser]));
+    };
+
     socket.on("newMessage", handleNewMessage);
-    return () => socket.off("newMessage", handleNewMessage);
-  }, [socket, selectedUser]);
+    socket.on("newUser", handleNewUser);
+    return () => {
+      socket.off("newMessage", handleNewMessage);
+      socket.off("newUser", handleNewUser);
+    };
+  }, [socket, selectedUser, authUser._id]);
 
   // Auto-scroll to latest message
   useEffect(() => {
@@ -143,7 +167,7 @@ export default function Chat({ authUser, setAuthUser }) {
         { message: text },
         authHeader
       );
-      setMessages((prev) => [...prev, data]);
+      setMessages((prev) => (prev.some((m) => m._id === data._id) ? prev : [...prev, data]));
       setText("");
     } catch (err) {
       if (err.response?.status === 401) {
@@ -253,11 +277,20 @@ export default function Chat({ authUser, setAuthUser }) {
             filteredUsers.map((u) => {
               const isOnline = onlineUsers.includes(u._id);
               const isSelected = selectedUser?._id === u._id;
+              const unread = unreadCounts[u._id] || 0;
               return (
                 <button
                   type="button"
                   key={u._id}
-                  onClick={() => setSelectedUser(u)}
+                  onClick={() => {
+                    setSelectedUser(u);
+                    setUnreadCounts((prev) => {
+                      if (!prev[u._id]) return prev;
+                      const next = { ...prev };
+                      delete next[u._id];
+                      return next;
+                    });
+                  }}
                   className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left transition ${
                     isSelected
                       ? "border border-indigo-500/30 bg-indigo-500/15 text-white"
@@ -271,6 +304,11 @@ export default function Chat({ authUser, setAuthUser }) {
                       {isOnline ? "Online" : "Offline"}
                     </p>
                   </div>
+                  {unread > 0 && (
+                    <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-indigo-500 px-1.5 text-xs font-semibold text-white">
+                      {unread}
+                    </span>
+                  )}
                 </button>
               );
             })
