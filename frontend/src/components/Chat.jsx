@@ -141,8 +141,10 @@ export default function Chat({ authUser, setAuthUser }) {
       .catch((err) => {
         if (err.response?.status === 401) {
           logout();
+        } else if (!err.response) {
+          setError(`Cannot reach backend server (${API_URL || window.location.origin}).`);
         } else {
-          setError(err.response?.data?.error || "Failed to load users");
+          setError(err.response?.data?.error || `Failed to load users (HTTP ${err.response.status})`);
         }
       });
   }, [authHeader, logout]);
