@@ -121,7 +121,7 @@ export default function Chat({ authUser, setAuthUser }) {
   const recordingSecondsRef = useRef(0);
   const cancelRecordingRef = useRef(false);
 
-  const { socket, onlineUsers } = useSocket();
+  const { socket, onlineUsers, isConnected } = useSocket();
   const bottomRef = useRef(null);
 
   const authHeader = useMemo(
@@ -242,6 +242,22 @@ export default function Chat({ authUser, setAuthUser }) {
       socket.off("userUpdated", handleUserUpdated);
     };
   }, [socket, selectedUser, authUser._id]);
+
+  // Fallback polling when Socket.IO is unavailable (e.g., serverless backend on Vercel)
+  useEffect(() => {
+    if (!selectedUser || isConnected) return;
+    const interval = setInterval(() => {
+      axios
+        .get(`${API_URL}/api/messages/${selectedUser._id}`, authHeader)
+        .then((res) =>
+          setMessages((prev) =>
+            JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data
+          )
+        )
+        .catch(() => {});
+    }, 3000);
+    return () => clearInterval(interval);
+  }, [selectedUser, isConnected, authHeader]);
 
   // Auto-scroll to latest message
   useEffect(() => {

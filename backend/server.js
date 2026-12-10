@@ -51,6 +51,30 @@ app.set("trust proxy", 1);
 app.use(cors({ origin: corsOrigin }));
 app.use(express.json({ limit: "5mb" }));
 
+let dbConnectPromise = null;
+const connectDB = async () => {
+  if (mongoose.connection.readyState === 1) return;
+  if (!process.env.MONGO_URI) {
+    throw new Error("MONGO_URI is not defined");
+  }
+  if (!dbConnectPromise) {
+    dbConnectPromise = mongoose.connect(process.env.MONGO_URI).catch((err) => {
+      dbConnectPromise = null;
+      throw err;
+    });
+  }
+  await dbConnectPromise;
+};
+
+const ensureDb = async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    res.status(500).json({ error: `Database connection failed: ${err.message}` });
+  }
+};
+
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: corsOrigin, methods: ["GET", "POST"] },
@@ -94,6 +118,8 @@ const emitToUser = (userId, event, payload) => {
 app.get("/api/health", (req, res) => {
   res.status(200).json({ status: "ok" });
 });
+
+app.use("/api", ensureDb);
 
 // --- AUTH ROUTES ---
 app.post("/api/auth/signup", async (req, res) => {
@@ -303,7 +329,7 @@ app.post("/api/messages/:messageId/react", protectRoute, async (req, res) => {
   }
 });
 
-// Serve built frontend in production when dist exists
+// Serve built frontend in production when dist exists; otherwise return API status on /
 const distPath = path.join(__dirname, "../frontend/dist");
 if (process.env.NODE_ENV === "production" && fs.existsSync(distPath)) {
   app.use(express.static(distPath));
@@ -313,20 +339,31 @@ if (process.env.NODE_ENV === "production" && fs.existsSync(distPath)) {
     }
     next();
   });
+} else {
+  app.get("/", (req, res) => {
+    res.status(200).json({
+      status: "ok",
+      message: "MERN Chat Backend API is running",
+      endpoints: ["/api/health", "/api/auth/signup", "/api/auth/login", "/api/users", "/api/messages/:id"],
+    });
+  });
 }
 
 if (!process.env.MONGO_URI) {
   console.error("MONGO_URI is not defined. Set it in backend/.env or environment variables.");
-  process.exit(1);
+  if (!process.env.VERCEL) process.exit(1);
 }
 
-mongoose
-  .connect(process.env.MONGO_URI)
-  .then(() => {
-    console.log("Connected to MongoDB");
-    server.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
-  })
-  .catch((err) => {
-    console.error("MongoDB connection failed:", err.message);
-    process.exit(1);
-  });
+if (process.env.VERCEL) {
+  module.exports = app;
+} else {
+  connectDB()
+    .then(() => {
+      console.log("Connected to MongoDB");
+      server.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
+    })
+    .catch((err) => {
+      console.error("MongoDB connection failed:", err.message);
+      process.exit(1);
+    });
+}
