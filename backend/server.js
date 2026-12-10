@@ -49,7 +49,7 @@ const corsOrigin = (origin, callback) => {
 const app = express();
 app.set("trust proxy", 1);
 app.use(cors({ origin: corsOrigin }));
-app.use(express.json());
+app.use(express.json({ limit: "5mb" }));
 
 const server = http.createServer(app);
 const io = new Server(server, {
@@ -98,9 +98,12 @@ app.get("/api/health", (req, res) => {
 // --- AUTH ROUTES ---
 app.post("/api/auth/signup", async (req, res) => {
   try {
-    const { username, password } = req.body;
+    const { username, password, profilePic = "" } = req.body;
     if (!username?.trim() || !password || password.length < 6) {
       return res.status(400).json({ error: "Username and password (min 6 chars) are required" });
+    }
+    if (profilePic && !profilePic.startsWith("data:image/")) {
+      return res.status(400).json({ error: "Invalid profile picture format" });
     }
 
     const cleanUsername = username.trim();
@@ -108,12 +111,25 @@ app.post("/api/auth/signup", async (req, res) => {
     if (existingUser) return res.status(400).json({ error: "Username already exists" });
 
     const hashedPassword = await bcrypt.hash(password, 10);
-    const newUser = await User.create({ username: cleanUsername, password: hashedPassword });
+    const newUser = await User.create({
+      username: cleanUsername,
+      password: hashedPassword,
+      profilePic,
+    });
     const token = jwt.sign({ userId: newUser._id }, getJwtSecret(), { expiresIn: "7d" });
 
-    io.emit("newUser", { _id: newUser._id, username: newUser.username });
+    io.emit("newUser", {
+      _id: newUser._id,
+      username: newUser.username,
+      profilePic: newUser.profilePic,
+    });
 
-    res.status(201).json({ _id: newUser._id, username: newUser.username, token });
+    res.status(201).json({
+      _id: newUser._id,
+      username: newUser.username,
+      profilePic: newUser.profilePic,
+      token,
+    });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -128,7 +144,12 @@ app.post("/api/auth/login", async (req, res) => {
     if (!isMatch) return res.status(400).json({ error: "Invalid username or password" });
 
     const token = jwt.sign({ userId: user._id }, getJwtSecret(), { expiresIn: "7d" });
-    res.status(200).json({ _id: user._id, username: user.username, token });
+    res.status(200).json({
+      _id: user._id,
+      username: user.username,
+      profilePic: user.profilePic || "",
+      token,
+    });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -139,6 +160,34 @@ app.get("/api/users", protectRoute, async (req, res) => {
   try {
     const users = await User.find({ _id: { $ne: req.user._id } }).select("-password");
     res.status(200).json(users);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.put("/api/users/profile", protectRoute, async (req, res) => {
+  try {
+    const { profilePic = "" } = req.body;
+    if (profilePic && !profilePic.startsWith("data:image/")) {
+      return res.status(400).json({ error: "Invalid image format" });
+    }
+    if (profilePic.length > 1_000_000) {
+      return res.status(400).json({ error: "Profile image is too large (max ~750KB)" });
+    }
+
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user._id,
+      { profilePic },
+      { new: true }
+    ).select("-password");
+
+    io.emit("userUpdated", {
+      _id: updatedUser._id,
+      username: updatedUser.username,
+      profilePic: updatedUser.profilePic,
+    });
+
+    res.status(200).json(updatedUser);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -165,14 +214,20 @@ app.get("/api/messages/:id", protectRoute, async (req, res) => {
 
 app.post("/api/messages/send/:id", protectRoute, async (req, res) => {
   try {
-    const { message } = req.body;
+    const { message = "", audio = "", audioDuration = 0, messageType } = req.body;
     const { id: receiverId } = req.params;
     const senderId = req.user._id;
 
     if (!mongoose.Types.ObjectId.isValid(receiverId)) {
       return res.status(400).json({ error: "Invalid recipient ID" });
     }
-    if (!message || !message.trim()) {
+
+    const isAudio = messageType === "audio" || Boolean(audio);
+    if (isAudio) {
+      if (!audio.startsWith("data:audio/")) {
+        return res.status(400).json({ error: "Invalid audio format" });
+      }
+    } else if (!message || !message.trim()) {
       return res.status(400).json({ error: "Message cannot be empty" });
     }
 
@@ -184,7 +239,14 @@ app.post("/api/messages/send/:id", protectRoute, async (req, res) => {
       conversation = await Conversation.create({ participants: [senderId, receiverId] });
     }
 
-    const newMessage = await Message.create({ senderId, receiverId, message: message.trim() });
+    const newMessage = await Message.create({
+      senderId,
+      receiverId,
+      messageType: isAudio ? "audio" : "text",
+      message: isAudio ? "" : message.trim(),
+      audio: isAudio ? audio : "",
+      audioDuration: isAudio ? Math.max(0, Math.round(Number(audioDuration) || 0)) : 0,
+    });
     conversation.messages.push(newMessage._id);
     await conversation.save();
 
@@ -193,6 +255,49 @@ app.post("/api/messages/send/:id", protectRoute, async (req, res) => {
     emitToUser(senderId, "newMessage", newMessage);
 
     res.status(201).json(newMessage);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post("/api/messages/:messageId/react", protectRoute, async (req, res) => {
+  try {
+    const { messageId } = req.params;
+    const { emoji } = req.body;
+    const userId = req.user._id;
+
+    if (!mongoose.Types.ObjectId.isValid(messageId)) {
+      return res.status(400).json({ error: "Invalid message ID" });
+    }
+    if (!emoji || typeof emoji !== "string" || emoji.length > 16) {
+      return res.status(400).json({ error: "Invalid emoji" });
+    }
+
+    const msg = await Message.findById(messageId);
+    if (!msg) return res.status(404).json({ error: "Message not found" });
+
+    const isParticipant =
+      String(msg.senderId) === String(userId) || String(msg.receiverId) === String(userId);
+    if (!isParticipant) {
+      return res.status(403).json({ error: "Not authorized to react to this message" });
+    }
+
+    const existingIdx = msg.reactions.findIndex(
+      (r) => String(r.userId) === String(userId) && r.emoji === emoji
+    );
+
+    if (existingIdx >= 0) {
+      msg.reactions.splice(existingIdx, 1);
+    } else {
+      msg.reactions.push({ userId, emoji });
+    }
+
+    await msg.save();
+
+    emitToUser(msg.senderId, "messageUpdated", msg);
+    emitToUser(msg.receiverId, "messageUpdated", msg);
+
+    res.status(200).json(msg);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

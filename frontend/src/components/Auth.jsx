@@ -1,14 +1,29 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import axios from "axios";
 import { API_URL } from "../config";
+import { compressImageToDataUrl } from "../utils/media";
 
 export default function Auth({ setAuthUser }) {
   const [isLogin, setIsLogin] = useState(true);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [profilePic, setProfilePic] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const fileInputRef = useRef(null);
+
+  const handleImageSelect = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError("");
+    try {
+      const compressed = await compressImageToDataUrl(file);
+      setProfilePic(compressed);
+    } catch (err) {
+      setError(err.message || "Could not process image");
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -16,10 +31,8 @@ export default function Auth({ setAuthUser }) {
     setLoading(true);
     try {
       const endpoint = isLogin ? "/api/auth/login" : "/api/auth/signup";
-      const { data } = await axios.post(`${API_URL}${endpoint}`, {
-        username,
-        password,
-      });
+      const payload = isLogin ? { username, password } : { username, password, profilePic };
+      const { data } = await axios.post(`${API_URL}${endpoint}`, payload);
       localStorage.setItem("chat-user", JSON.stringify(data));
       setAuthUser(data);
     } catch (err) {
@@ -101,6 +114,50 @@ export default function Auth({ setAuthUser }) {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {!isLogin && (
+            <div className="flex flex-col items-center pb-1">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleImageSelect}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="group relative flex h-20 w-20 cursor-pointer items-center justify-center overflow-hidden rounded-full border-2 border-dashed border-slate-700 bg-slate-800/70 transition hover:border-indigo-500"
+              >
+                {profilePic ? (
+                  <img src={profilePic} alt="Profile preview" className="h-full w-full object-cover" />
+                ) : (
+                  <div className="flex flex-col items-center text-slate-400 group-hover:text-indigo-400">
+                    <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+                    </svg>
+                    <span className="mt-1 text-[10px] font-medium">Photo</span>
+                  </div>
+                )}
+              </button>
+              <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-400">
+                <span>{profilePic ? "Profile picture selected" : "Upload profile picture (optional)"}</span>
+                {profilePic && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfilePic("");
+                      if (fileInputRef.current) fileInputRef.current.value = "";
+                    }}
+                    className="cursor-pointer text-red-400 hover:underline"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           <div>
             <label className="mb-1.5 block text-xs font-medium tracking-wide text-slate-400 uppercase">
               Username
