@@ -225,6 +225,15 @@ app.post("/api/auth/logout", protectRoute, async (req, res) => {
   }
 });
 
+app.post("/api/users/offline", protectRoute, async (req, res) => {
+  try {
+    await User.updateOne({ _id: req.user._id }, { $set: { lastSeen: new Date(0) } });
+    res.status(200).json({ status: "offline" });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 app.post("/api/users/heartbeat", protectRoute, async (req, res) => {
   try {
     await User.updateOne({ _id: req.user._id }, { $set: { lastSeen: new Date() } });

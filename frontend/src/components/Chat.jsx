@@ -31,7 +31,7 @@ const EMOJI_GROUPS = [
 ];
 
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
-const ONLINE_WINDOW_MS = 45_000;
+const ONLINE_WINDOW_MS = 25_000;
 
 function getAvatarGradient(name = "") {
   let hash = 0;
@@ -189,16 +189,26 @@ export default function Chat({ authUser, setAuthUser }) {
       fetchUsers();
     };
 
-    const interval = setInterval(sendHeartbeatAndRefresh, 15_000);
-    const tickInterval = setInterval(() => setNowTs(Date.now()), 15_000);
+    const markOfflineOnLeave = () => {
+      fetch(`${API_URL}/api/users/offline`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${authUser.token}` },
+        keepalive: true,
+      }).catch(() => {});
+    };
+
+    const interval = setInterval(sendHeartbeatAndRefresh, 10_000);
+    const tickInterval = setInterval(() => setNowTs(Date.now()), 5_000);
     document.addEventListener("visibilitychange", sendHeartbeatAndRefresh);
+    window.addEventListener("pagehide", markOfflineOnLeave);
 
     return () => {
       clearInterval(interval);
       clearInterval(tickInterval);
       document.removeEventListener("visibilitychange", sendHeartbeatAndRefresh);
+      window.removeEventListener("pagehide", markOfflineOnLeave);
     };
-  }, [authHeader, fetchUsers]);
+  }, [authHeader, authUser.token, fetchUsers]);
 
   // Close emoji picker and reaction bar on outside click
   useEffect(() => {
@@ -221,14 +231,16 @@ export default function Chat({ authUser, setAuthUser }) {
     };
   }, []);
 
+  const selectedUserId = selectedUser?._id;
+
   // Fetch conversation history when selecting a user
   useEffect(() => {
-    if (!selectedUser) return;
+    if (!selectedUserId) return;
     setError("");
     setLoadingMessages(true);
     setActiveReactionMsgId(null);
     axios
-      .get(`${API_URL}/api/messages/${selectedUser._id}`, authHeader)
+      .get(`${API_URL}/api/messages/${selectedUserId}`, authHeader)
       .then((res) => setMessages(res.data))
       .catch((err) => {
         if (err.response?.status === 401) {
@@ -238,7 +250,7 @@ export default function Chat({ authUser, setAuthUser }) {
         }
       })
       .finally(() => setLoadingMessages(false));
-  }, [selectedUser, authHeader, clearAuth]);
+  }, [selectedUserId, authHeader, clearAuth]);
 
   // Socket.IO listeners
   useEffect(() => {
@@ -293,33 +305,34 @@ export default function Chat({ authUser, setAuthUser }) {
 
   // Fallback polling when Socket.IO is unavailable (e.g., serverless backend on Vercel)
   useEffect(() => {
-    if (!selectedUser || isConnected) return;
+    if (!selectedUserId || isConnected) return;
     const interval = setInterval(() => {
       axios
-        .get(`${API_URL}/api/messages/${selectedUser._id}`, authHeader)
+        .get(`${API_URL}/api/messages/${selectedUserId}`, authHeader)
         .then((res) =>
           setMessages((prev) =>
             JSON.stringify(prev) === JSON.stringify(res.data) ? prev : res.data
           )
         )
         .catch(() => {});
-    }, 3000);
+    }, 2000);
     return () => clearInterval(interval);
-  }, [selectedUser, isConnected, authHeader]);
+  }, [selectedUserId, isConnected, authHeader]);
 
-  // Auto-scroll to latest message
+  // Auto-scroll only when a new message is added or chat switches
+  const lastMessageId = messages[messages.length - 1]?._id;
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [selectedUserId, messages.length, lastMessageId]);
 
   const isUserOnline = useCallback(
     (user) => {
       if (!user) return false;
-      if (onlineUsers.includes(user._id)) return true;
+      if (isConnected) return onlineUsers.includes(user._id);
       if (!user.lastSeen) return false;
       return nowTs - new Date(user.lastSeen).getTime() < ONLINE_WINDOW_MS;
     },
-    [onlineUsers, nowTs]
+    [isConnected, onlineUsers, nowTs]
   );
 
   const updateProfilePic = async (newPicDataUrl) => {
